@@ -4,12 +4,12 @@ import time
 from datetime import timedelta
 from hashlib import sha256
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from .db import Session
 from .importer import parse_file, records_digest, store_tables, verify_tables
-from .models import Attempt, Event, Run
+from .models import Attempt, Event, ImportUpload, Run
 from .sources import CATALOG_GAPS, CSV_FORMAT, MANIFEST, FileLoadError, StepError, inspect_files
 
 LOG = logging.getLogger("worker")
@@ -44,6 +44,8 @@ def attempts(db, run):
 
 
 def finish_run(db, run, timestamp, error=None, interrupted=False):
+    if run.uses_uploads:
+        db.execute(delete(ImportUpload).where(ImportUpload.run_id == run.id))
     for step in attempts(db, run):
         if error and step.status == "running":
             finish(step, "failed", timestamp, error)
@@ -82,7 +84,7 @@ def claim():
         run.deadline_at = timestamp + timedelta(seconds=DEADLINE)
         emit(db, run, "run_started", "Worker принял запуск")
         emit(db, run, "step_started", "Импорт начат", step)
-        return run.id, run.process_id, (run.id, step.position, step.attempt)
+        return run.id, run.process_id, (run.id, step.position, step.attempt), run.uses_uploads
 
 
 def active(db, run_id):
@@ -102,8 +104,23 @@ def source_report(source):
     }
 
 
-def collect_tables(process, report):
-    inputs, failures, report["skipped_files"] = inspect_files(process)
+def inspect_uploads(run_id, process):
+    with Session() as db:
+        uploaded = dict(db.execute(select(ImportUpload.filename, ImportUpload.content)
+                                  .where(ImportUpload.run_id == run_id)).tuples().all())
+    inputs, failures = {}, {}
+    for source in MANIFEST[process]:
+        if source.filename in uploaded:
+            inputs[source] = (source.filename, uploaded[source.filename])
+        else:
+            failures[source] = FileLoadError(source, f"Файл отсутствует: {source.filename}")
+    return inputs, failures, []
+
+
+def collect_tables(run_id, process, report, uses_uploads):
+    inputs, failures, report["skipped_files"] = (
+        inspect_uploads(run_id, process) if uses_uploads else inspect_files(process)
+    )
     tables, details = [], {}
     for source, item in zip(MANIFEST[process], report["files"], strict=True):
         error = failures.get(source)
@@ -128,11 +145,11 @@ def collect_tables(process, report):
     return tables, details
 
 
-def execute(run_id, process, step_key):
+def execute(run_id, process, step_key, uses_uploads):
     report = {"files": [source_report(source) for source in MANIFEST[process]], "skipped_files": [],
               "catalog_gaps": CATALOG_GAPS if process != "prudential" else []}
     try:
-        tables, details = collect_tables(process, report)
+        tables, details = collect_tables(run_id, process, report, uses_uploads)
         if len(tables) != len(report["files"]):
             raise StepError("Не удалось прочитать комплект. Проверьте диагностику по файлам.")
         with Session.begin() as db:

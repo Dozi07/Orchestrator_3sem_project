@@ -93,6 +93,11 @@ MANIFEST = {
 }
 CASE3_PROCESS = "case3"
 MANIFEST[CASE3_PROCESS] = list(dict.fromkeys(MANIFEST["limits"] + MANIFEST["prudential"]))
+IMPORT_TARGETS = {
+    "limits": "Лимиты",
+    "prudential": "Пруденциальный рыночный риск",
+    CASE3_PROCESS: "Полный комплект",
+}
 CATALOG_GAPS = [
     {"name": "calypso_marketdataexportreport_vtb_cmdtycurvesund", "direction": "Лимиты",
      "reason": "В комплекте нет отдельной выгрузки для источника из каталога"},

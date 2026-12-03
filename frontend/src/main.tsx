@@ -1,4 +1,4 @@
-import { KeyboardEvent, useEffect, useState } from "react";
+import { ChangeEvent, FormEvent, KeyboardEvent, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
 
@@ -14,10 +14,11 @@ type Report = {
   catalog_gaps: { name: string; direction: string; reason: string }[];
 };
 type ImportDetail = {
-  import_id: string; status: Status; error: string | null; report: Report | null;
+  import_id: string; process_id: string; status: Status; error: string | null; report: Report | null;
   started_at: string | null; finished_at: string | null; source_rows: number | null; stored_rows: number;
 };
-type HistoryEntry = { id: string; status: Status; created_at: string };
+type HistoryEntry = { id: string; process_id: string; status: Status; created_at: string };
+type ImportTarget = { id: string; label: string; required_files: string[]; max_file_bytes: number };
 type Tab = "import" | "check";
 
 const labels: Record<Status, string> = {
@@ -28,8 +29,8 @@ const number = new Intl.NumberFormat("ru-RU");
 const formatCount = (value: number | null) => value === null ? "—" : number.format(value);
 const formatDate = (value: string | null) => value ? new Date(value).toLocaleString("ru-RU") : "—";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, { ...init, signal: AbortSignal.timeout(12000) });
+async function request<T>(path: string, init?: RequestInit, timeout = 12000): Promise<T> {
+  const response = await fetch(path, { ...init, signal: AbortSignal.timeout(timeout) });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(typeof body?.detail === "string" ? body.detail : "Ошибка запроса (HTTP " + response.status + ")");
@@ -77,6 +78,11 @@ function ImportReport({ run }: { run: ImportDetail }) {
 
 function App() {
   const [tab, setTab] = useState<Tab>("import");
+  const [targets, setTargets] = useState<ImportTarget[]>([]);
+  const [targetsError, setTargetsError] = useState("");
+  const [targetId, setTargetId] = useState("");
+  const [selected, setSelected] = useState(new Map<string, File>());
+  const [fileWarnings, setFileWarnings] = useState<string[]>([]);
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
   const [importId, setImportId] = useState(new URLSearchParams(location.search).get("run") || "");
   const [detail, setDetail] = useState<ImportDetail | null>(null);
@@ -86,12 +92,24 @@ function App() {
   const [sending, setSending] = useState(false);
   const [historyRevision, refreshHistory] = useState(0);
   const [retry, setRetry] = useState(0);
+  const target = targets.find(item => item.id === targetId);
+  const targetLabel = (id: string) => targets.find(item => item.id === id)?.label ?? id;
+  const complete = target !== undefined && target.required_files.every(name => selected.has(name));
+  const busy = sending || (!!importId && !runError && (!detail || active(detail.status)));
 
   useEffect(() => {
     let closed = false;
-    request<{ items: HistoryEntry[] }>("/api/v1/runs?process_id=case3&limit=20").then(data => {
+    request<ImportTarget[]>("/api/imports/targets").then(data => {
+      if (!closed) setTargets(data);
+    }).catch(error => { if (!closed) setTargetsError(error.message); });
+    return () => { closed = true; };
+  }, []);
+
+  useEffect(() => {
+    let closed = false;
+    request<HistoryEntry[]>("/api/imports").then(data => {
       if (closed) return;
-      setHistory(data.items);
+      setHistory(data);
       setHistoryError("");
     }).catch(error => { if (!closed) setHistoryError(error.message); });
     return () => { closed = true; };
@@ -134,11 +152,43 @@ function App() {
     window.history.replaceState(null, "", url);
   }
 
-  async function launch() {
+  function chooseTarget(id: string) {
+    setTargetId(id);
+    setSelected(new Map());
+    setFileWarnings([]);
+    setLaunchError("");
+  }
+
+  function chooseFiles(event: ChangeEvent<HTMLInputElement>) {
+    if (!target) return;
+    const files = Array.from(event.currentTarget.files ?? []);
+    event.currentTarget.value = "";
+    const next = new Map(selected);
+    const warnings: string[] = [];
+    for (const file of files) {
+      if (!target.required_files.includes(file.name)) {
+        warnings.push("Файл вне списка: " + file.name);
+      } else if (file.size === 0 || file.size > target.max_file_bytes) {
+        warnings.push((file.size === 0 ? "Файл пуст: " : "Превышен размер файла: ") + file.name);
+      } else {
+        next.set(file.name, file);
+      }
+    }
+    setSelected(next);
+    setFileWarnings(warnings);
+    setLaunchError("");
+  }
+
+  async function launch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!target || !complete || busy) return;
+    const form = new FormData();
+    form.append("target", target.id);
+    for (const file of selected.values()) form.append("files", file);
     setSending(true);
     setLaunchError("");
     try {
-      const result = await request<{ import_id: string }>("/api/imports", { method: "POST" });
+      const result = await request<{ import_id: string }>("/api/imports", { method: "POST", body: form }, 120000);
       openRun(result.import_id);
       refreshHistory(value => value + 1);
     } catch (error) {
@@ -166,14 +216,42 @@ function App() {
     </div>
     <div id="panel-import" role="tabpanel" aria-labelledby="tab-import" hidden={tab !== "import"}>
       <section aria-labelledby="launch-title">
-        <div className="heading">
-          <div>
-            <h2 id="launch-title">Новый импорт</h2>
-            <p className="muted">Полный комплект кейса 3 · Лимиты и пруденциальный рыночный риск</p>
-          </div>
-          <button className="primary" type="button" disabled={sending || (!!importId && !runError && (!detail || active(detail.status)))}
-            onClick={() => void launch()}>{sending ? "Запускаем…" : "Импортировать"}</button>
-        </div>
+        <h2 id="launch-title">Новый импорт</h2>
+        <form className="upload-form" onSubmit={launch}>
+          <label htmlFor="import-target">Направление</label>
+          <select id="import-target" value={targetId} onChange={event => chooseTarget(event.target.value)}
+            disabled={!targets.length || sending}>
+            <option value="" disabled>{!targets.length && !targetsError ? "Загружаем направления…" : "Выберите направление"}</option>
+            {targets.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select>
+          {targetsError && <p className="error" role="alert">{targetsError}</p>}
+          {target && <div className="upload-files">
+            <div className="heading">
+              <h3 id="required-title">Требуемые файлы</h3>
+              <span className="selection-count" role="status">Выбрано {selected.size} из {target.required_files.length}</span>
+            </div>
+            <ul className="required-files" aria-labelledby="required-title">
+              {target.required_files.map(name => <li key={name}>
+                <span>{name}</span>
+                {selected.has(name) ? <span className="file-selected">Выбран</span> : <span className="muted">Ожидается</span>}
+              </li>)}
+            </ul>
+            <div className="upload-actions">
+              <label className="file-picker">
+                <input type="file" multiple accept=".csv,.xlsx" disabled={sending}
+                  aria-label="Выбрать файлы" onChange={chooseFiles} />
+                <span>Выбрать файлы</span>
+              </label>
+              <button className="primary" type="submit" disabled={!complete || busy}>
+                {sending ? "Отправляем файлы…" : "Импортировать"}
+              </button>
+            </div>
+            <p className="muted">Файлы можно выбирать за несколько раз. До {target.max_file_bytes / 1024 ** 2} МиБ на файл.</p>
+            {!!fileWarnings.length && <ul className="error file-warnings" role="alert">
+              {fileWarnings.map(warning => <li key={warning}>{warning}</li>)}
+            </ul>}
+          </div>}
+        </form>
         {launchError && <p role="alert" className="error">{launchError}</p>}
       </section>
 
@@ -187,6 +265,7 @@ function App() {
         {!detail && !runError && <p role="status">Загружаем результат…</p>}
         {detail && <>
           <dl className="timing">
+            <div><dt>Направление</dt><dd>{targetLabel(detail.process_id)}</dd></div>
             <div><dt>Начало</dt><dd>{formatDate(detail.started_at)}</dd></div>
             <div><dt>Завершение</dt><dd>{formatDate(detail.finished_at)}</dd></div>
           </dl>
@@ -203,9 +282,10 @@ function App() {
         {!history && !historyError && <p role="status">Загружаем историю…</p>}
         {history?.length === 0 && <p>Импортов пока нет.</p>}
         {!!history?.length && <div className="table-scroll"><table>
-          <thead><tr><th scope="col">Идентификатор</th><th scope="col">Дата запуска</th><th scope="col">Статус</th></tr></thead>
+          <thead><tr><th scope="col">Идентификатор</th><th scope="col">Направление</th><th scope="col">Дата запуска</th><th scope="col">Статус</th></tr></thead>
           <tbody>{history.map(run => <tr key={run.id}>
             <td><button className="link uuid" onClick={() => openRun(run.id)}>{run.id}</button></td>
+            <td>{targetLabel(run.process_id)}</td>
             <td>{formatDate(run.created_at)}</td>
             <td>{labels[run.status]}</td>
           </tr>)}</tbody>

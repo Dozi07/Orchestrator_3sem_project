@@ -3,7 +3,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer,
-    String, Text, Uuid, false, func, text,
+    LargeBinary, String, Text, Uuid, false, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -37,6 +37,7 @@ class Run(Base):
     fail_step: Mapped[str | None] = mapped_column(String(16))
     # Identifies archived runs from the retired cross-case validation mode.
     full_validation: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    uses_uploads: Mapped[bool] = mapped_column(Boolean, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -76,6 +77,14 @@ class Event(Base):
     message: Mapped[str] = mapped_column(Text)
     details: Mapped[dict] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ImportUpload(Base):
+    __tablename__ = "import_uploads"
+
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), primary_key=True)
+    filename: Mapped[str] = mapped_column(Text, primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class ImportedFile(Base):

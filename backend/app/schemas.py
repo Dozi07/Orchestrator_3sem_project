@@ -44,6 +44,13 @@ class ImportAccepted(BaseModel):
     status: Literal["pending"] = "pending"
 
 
+class ImportTarget(BaseModel):
+    id: str
+    label: str
+    required_files: list[str]
+    max_file_bytes: int
+
+
 class Timing(Record):
     started_at: datetime | None
     finished_at: datetime | None
@@ -109,6 +116,7 @@ class ImportReport(BaseModel):
 
 class ImportDetail(Timing):
     import_id: UUID
+    process_id: str
     status: Status
     created_at: datetime
     source_rows: int | None

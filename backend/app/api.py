@@ -1,18 +1,19 @@
+from collections import Counter
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
-from sqlalchemy import func, select, text
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response, UploadFile
+from sqlalchemy import func, insert, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session as DbSession
 
 from .db import Session
-from .models import Attempt, Event, ImportedFile, Process, Run
+from .models import Attempt, Event, ImportedFile, ImportUpload, Process, Run
 from .schemas import (
-    Accepted, Error, EventOut, Health, History, ImportAccepted, ImportDetail, ImportReport, ProcessOut, RunDetail,
+    Accepted, Error, EventOut, Health, History, ImportAccepted, ImportDetail, ImportReport, ImportTarget, ProcessOut, RunDetail,
     RunIn, RunOut, Status, StepOut,
 )
-from .sources import CASE3_PROCESS
+from .sources import CASE3_PROCESS, IMPORT_TARGETS, MANIFEST, MAX_FILE_BYTES
 
 app = FastAPI(title="Импорт выгрузок кейса № 3", version="1.1.0")
 NOT_FOUND = {404: {"model": Error}}
@@ -48,23 +49,70 @@ def processes(db: DB):
     return db.scalars(select(Process).where(Process.id != CASE3_PROCESS).order_by(Process.id)).all()
 
 
-def enqueue(db, process_id):
+def enqueue(db, process_id, uploads=None):
     process = db.get(Process, process_id)
     if process is None:
         raise HTTPException(404, "Процесс не найден")
     run_id = uuid4()
-    db.add(Run(id=run_id, process_id=process.id, status="pending"))
+    db.add(Run(id=run_id, process_id=process.id, status="pending", uses_uploads=uploads is not None))
     db.flush()
     for position, step in enumerate(process.steps, 1):
         db.add(Attempt(run_id=run_id, position=position, step=step["id"], name=step["name"], status="pending"))
     db.add(Event(run_id=run_id, kind="run_queued", message="Запуск зарегистрирован", details={}))
+    for upload in uploads or ():
+        content = upload.file.read(MAX_FILE_BYTES + 1)
+        if not content:
+            raise HTTPException(422, f"Файл пуст: {upload.filename}")
+        if len(content) > MAX_FILE_BYTES:
+            raise HTTPException(413, f"Файл превышает лимит {MAX_FILE_BYTES // 1024**2} МиБ: {upload.filename}")
+        db.execute(insert(ImportUpload).values(run_id=run_id, filename=upload.filename, content=content))
     db.commit()
     return run_id
 
 
+@app.get("/api/imports/targets", response_model=list[ImportTarget])
+def import_targets():
+    return [
+        ImportTarget(id=target, label=label, required_files=[source.filename for source in MANIFEST[target]],
+                     max_file_bytes=MAX_FILE_BYTES)
+        for target, label in IMPORT_TARGETS.items()
+    ]
+
+
+@app.get("/api/imports", response_model=list[RunOut])
+def import_history(db: DB):
+    return db.scalars(select(Run).where(
+        Run.full_validation.is_(False), or_(Run.process_id == CASE3_PROCESS, Run.uses_uploads),
+    ).order_by(Run.created_at.desc(), Run.id.desc()).limit(20)).all()
+
+
+def validate_uploads(target, files):
+    if target not in IMPORT_TARGETS:
+        raise HTTPException(422, "Выберите направление импорта")
+    required = {source.filename for source in MANIFEST[target]}
+    counts = Counter(file.filename or "" for file in files)
+    issues = (
+        ("Отсутствуют файлы", required - counts.keys()),
+        ("Файлы вне списка", counts.keys() - required),
+        ("Повторяются имена", {name for name, count in counts.items() if count > 1}),
+    )
+    errors = [f"{label}: {', '.join(sorted(names))}" for label, names in issues if names]
+    if errors:
+        raise HTTPException(422, ". ".join(errors))
+
+
 @app.post("/api/imports", status_code=202, response_model=ImportAccepted)
-def create_import(db: DB, response: Response):
-    import_id = enqueue(db, CASE3_PROCESS)
+def create_import(
+    db: DB,
+    response: Response,
+    target: Annotated[str | None, Form()] = None,
+    files: Annotated[list[UploadFile] | None, File()] = None,
+):
+    if target is None and files is None:
+        import_id = enqueue(db, CASE3_PROCESS)
+    else:
+        validate_uploads(target, files or [])
+        import_id = enqueue(db, target, files)
     response.headers["Location"] = f"/api/imports/{import_id}"
     return ImportAccepted(import_id=import_id)
 
@@ -72,13 +120,13 @@ def create_import(db: DB, response: Response):
 @app.get("/api/imports/{import_id}", response_model=ImportDetail, responses=NOT_FOUND)
 def import_details(import_id: UUID, db: DB):
     run = db.get(Run, import_id, with_for_update={"read": True})
-    if run is None or run.process_id != CASE3_PROCESS:
+    if run is None or run.full_validation or (run.process_id != CASE3_PROCESS and not run.uses_uploads):
         raise HTTPException(404, "Импорт не найден")
     result = db.scalar(select(Attempt.result).where(Attempt.run_id == import_id, Attempt.position == 1, Attempt.attempt == 1))
     report = ImportReport.model_validate(result["import_report"]) if result and "import_report" in result else None
     counts = [file.source_rows for file in report.files] if report else []
     return ImportDetail(
-        import_id=import_id, status=run.status, created_at=run.created_at, started_at=run.started_at,
+        import_id=import_id, process_id=run.process_id, status=run.status, created_at=run.created_at, started_at=run.started_at,
         finished_at=run.finished_at, duration_ms=run.duration_ms, error=run.error, report=report,
         source_rows=sum(count for count in counts if count is not None) if report and None not in counts else None,
         stored_rows=sum(file.stored_rows for file in report.files) if report else 0,

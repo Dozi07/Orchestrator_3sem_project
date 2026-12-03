@@ -18,6 +18,33 @@ button:disabled { opacity: .6; cursor: default; }
 :focus-visible { outline: 3px solid #4474dc; outline-offset: 2px; }
 .uuid { font-family: ui-monospace, Consolas, monospace; font-size: .9rem; overflow-wrap: anywhere; }
 .muted { color: #43546b; margin: .25rem 0 0; }
+.upload-form { margin-top: .9rem; }
+.upload-form > label { display: block; font-size: .9rem; font-weight: 650; margin-bottom: .35rem; }
+.upload-form select {
+  width: min(100%, 360px); font: inherit; color: inherit; border: 1px solid #b5c3d6;
+  border-radius: .4rem; padding: .5rem 2rem .5rem .75rem; background: #fff;
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, #43546b 50%), linear-gradient(135deg, #43546b 50%, transparent 50%);
+  background-position: calc(100% - 15px) center, calc(100% - 10px) center;
+  background-size: 5px 5px; background-repeat: no-repeat;
+}
+.upload-files { margin-top: 1.15rem; }
+.selection-count { color: #43546b; font-size: .9rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.required-files { margin: .5rem 0 1rem; padding: 0; list-style: none; }
+.required-files li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .75rem; align-items: center;
+  padding: .42rem .65rem; border-bottom: 1px solid #e1e8f0; font-size: .92rem; overflow-wrap: anywhere;
+}
+.required-files li:nth-child(odd) { background: #f3f6fb; }
+.required-files .muted { margin: 0; }
+.file-selected { color: #205a3a; font-weight: 650; }
+.upload-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.file-picker { position: relative; display: inline-flex; cursor: pointer; }
+.file-picker input { opacity: 0; position: absolute; width: 100%; height: 100%; inset: 0; cursor: inherit; }
+.file-picker span { border: 1px solid #b5c3d6; border-radius: .4rem; padding: .5rem .75rem; background: white; }
+.file-picker input:focus-visible + span { outline: 3px solid #4474dc; outline-offset: 2px; }
+.file-picker input:disabled + span { opacity: .6; }
+.file-warnings { padding-left: 1.9rem; }
 .tabs { display: flex; flex-wrap: wrap; gap: .45rem; margin-bottom: 1rem; }
 .tabs button { padding: .5rem .95rem; font-weight: 650; }
 .tabs [aria-selected="true"] { color: #fff; background: #204ca3; border-color: #204ca3; }

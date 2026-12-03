@@ -7,7 +7,6 @@ x-backend: &backend
     PGUSER: ${POSTGRES_USER:-orchestrator}
     PGPASSWORD: ${POSTGRES_PASSWORD:-orchestrator_demo}
     PGDATABASE: ${POSTGRES_DB:-market_risk}
-    DATA_DIR: /data
     RUN_DEADLINE_SECONDS: ${RUN_DEADLINE_SECONDS:-90}
 services:
   db:
@@ -42,13 +41,6 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-    volumes:
-      - type: bind
-        source: ${CASE3_DATA_DIR:-./case3_data}
-        target: /data
-        read_only: true
-        bind:
-          create_host_path: false
     restart: unless-stopped
   frontend:
     build: ./frontend
