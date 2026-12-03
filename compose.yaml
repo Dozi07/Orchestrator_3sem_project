@@ -1,0 +1,61 @@
+name: market-risk
+x-backend: &backend
+  build: ./backend
+  image: market-risk-backend
+  environment:
+    PGHOST: db
+    PGUSER: ${POSTGRES_USER:-orchestrator}
+    PGPASSWORD: ${POSTGRES_PASSWORD:-orchestrator_demo}
+    PGDATABASE: ${POSTGRES_DB:-market_risk}
+    DATA_DIR: /data
+    RUN_DEADLINE_SECONDS: ${RUN_DEADLINE_SECONDS:-90}
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-orchestrator}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-orchestrator_demo}
+      POSTGRES_DB: ${POSTGRES_DB:-market_risk}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *backend
+    command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - type: bind
+        source: ${CASE3_DATA_DIR:-./case3_data}
+        target: /data
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_started
+volumes:
+  pgdata:

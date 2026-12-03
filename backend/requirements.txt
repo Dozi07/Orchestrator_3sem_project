@@ -1,0 +1,7 @@
+fastapi==0.115.12
+pydantic==2.11.4
+uvicorn==0.34.2
+sqlalchemy==2.0.41
+psycopg[binary]==3.2.9
+alembic==1.15.2
+openpyxl==3.1.5
